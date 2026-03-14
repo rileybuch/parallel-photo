@@ -1,11 +1,14 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import type { Person, AppView } from './types';
 import PersonSetup from './components/PersonSetup';
 import PhotoViewer from './components/PhotoViewer';
+import GooglePhotosAuth from './components/GooglePhotosAuth';
 import { revokePhotoUrls } from './utils/photoLoader';
+import { getStoredToken, exchangeCodeForToken, clearToken } from './utils/oauth';
 import { PlusCircle, Play, GitCompareArrows } from 'lucide-react';
 
 const COLORS = ['blue', 'emerald', 'amber'];
+const CLIENT_ID_KEY = 'gp_client_id';
 
 function makePerson(index: number): Person {
   return {
@@ -21,11 +24,62 @@ export default function App() {
   const [view, setView] = useState<AppView>('setup');
   const [persons, setPersons] = useState<Person[]>([makePerson(0), makePerson(1)]);
 
+  // Google Photos auth state
+  const [googleClientId, setGoogleClientId] = useState<string>(
+    () => localStorage.getItem(CLIENT_ID_KEY) ?? '',
+  );
+  const [googleToken, setGoogleToken] = useState<string | null>(() => getStoredToken());
+  const [oauthError, setOauthError] = useState<string | null>(null);
+
+  // Handle OAuth redirect callback (?code=...)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code');
+    const error = params.get('error');
+
+    if (error) {
+      setOauthError(`Google sign-in failed: ${error}`);
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    if (code && googleClientId) {
+      // Exchange the code for a token, then clean up the URL
+      exchangeCodeForToken(code, googleClientId)
+        .then(token => {
+          setGoogleToken(token);
+          window.history.replaceState({}, '', window.location.pathname);
+        })
+        .catch(e => {
+          setOauthError(`Token exchange failed: ${(e as Error).message}`);
+          window.history.replaceState({}, '', window.location.pathname);
+        });
+    }
+  }, []); // run once on mount
+
+  function handleClientIdChange(id: string) {
+    setGoogleClientId(id);
+    localStorage.setItem(CLIENT_ID_KEY, id);
+  }
+
+  function handleSignOut() {
+    clearToken();
+    setGoogleToken(null);
+    // Clear any Google-sourced photos
+    setPersons(prev =>
+      prev.map(p =>
+        p.gpAlbumId ? { ...p, photos: [], gpAlbumId: undefined } : p,
+      ),
+    );
+  }
+
   const updatePerson = useCallback((index: number, updated: Person) => {
     setPersons(prev => {
       const next = [...prev];
       if (next[index].photos.length > 0 && updated.photos !== next[index].photos) {
-        revokePhotoUrls(next[index].photos);
+        // Only revoke object URLs for locally-loaded photos
+        const localPhotos = next[index].photos.filter(p => p.file !== null);
+        revokePhotoUrls(localPhotos);
       }
       next[index] = updated;
       return next;
@@ -34,7 +88,8 @@ export default function App() {
 
   const removePerson = useCallback((index: number) => {
     setPersons(prev => {
-      revokePhotoUrls(prev[index].photos);
+      const localPhotos = prev[index].photos.filter(p => p.file !== null);
+      revokePhotoUrls(localPhotos);
       return prev.filter((_, i) => i !== index);
     });
   }, []);
@@ -63,6 +118,19 @@ export default function App() {
         </p>
       </div>
 
+      {/* Google Photos connection */}
+      <div className="w-full max-w-3xl">
+        <GooglePhotosAuth
+          clientId={googleClientId}
+          token={googleToken}
+          onClientIdChange={handleClientIdChange}
+          onSignOut={handleSignOut}
+        />
+        {oauthError && (
+          <p className="mt-2 text-xs text-red-400">{oauthError}</p>
+        )}
+      </div>
+
       {/* Person setup cards */}
       <div className="w-full max-w-3xl flex flex-col gap-4">
         {persons.map((person, i) => (
@@ -73,6 +141,7 @@ export default function App() {
             onChange={updated => updatePerson(i, updated)}
             onRemove={() => removePerson(i)}
             canRemove={persons.length > 1}
+            googleToken={googleToken}
           />
         ))}
       </div>
@@ -103,12 +172,16 @@ export default function App() {
       <div className="w-full max-w-3xl rounded-2xl bg-zinc-900 border border-zinc-800 p-5 text-sm text-zinc-400">
         <p className="font-semibold text-zinc-300 mb-2">Tips</p>
         <ul className="list-disc list-inside space-y-1 text-xs leading-relaxed">
-          <li>Drag an entire folder of photos onto each person's drop zone.</li>
+          <li>
+            <strong className="text-zinc-300">Google Photos:</strong> Open a person's face page in Google Photos → select all photos → "Create album". Then pick that album here.
+          </li>
+          <li>
+            <strong className="text-zinc-300">Local files:</strong> Drag an entire folder of photos onto each person's drop zone.
+          </li>
           <li>Dates are read from EXIF data, filenames (IMG_20210704), or file modification time.</li>
           <li>The age tolerance window grows as kids get older — ±2 weeks under 6mo, up to ±1 year for teens.</li>
           <li>Use ← → arrow keys to navigate through ages in the viewer.</li>
           <li>Click any photo or video to open it full size.</li>
-          <li>Photos are never uploaded — everything stays on your device.</li>
         </ul>
       </div>
     </div>

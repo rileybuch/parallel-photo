@@ -80,7 +80,9 @@ export async function loadFilesForPerson(
   return results.sort((a, b) => a.ageDays - b.ageDays);
 }
 
-/** Release object URLs to avoid memory leaks */
+/** Release object URLs to avoid memory leaks. Skips Google Photos entries (no local object URL). */
 export function revokePhotoUrls(photos: PhotoEntry[]): void {
-  for (const p of photos) URL.revokeObjectURL(p.url);
+  for (const p of photos) {
+    if (p.file !== null) URL.revokeObjectURL(p.url);
+  }
 }

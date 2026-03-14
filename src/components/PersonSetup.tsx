@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import type { Person } from '../types';
+import type { Person, PhotoEntry } from '../types';
 import { loadFilesForPerson } from '../utils/photoLoader';
-import { Upload, Loader2, X, User } from 'lucide-react';
+import AlbumPicker from './AlbumPicker';
+import { Upload, Loader2, X, User, HardDrive, Cloud } from 'lucide-react';
 
 const COLORS: { label: string; value: string; bg: string; border: string; text: string }[] = [
   { label: 'Blue', value: 'blue', bg: 'bg-blue-500/20', border: 'border-blue-500', text: 'text-blue-400' },
@@ -9,19 +10,24 @@ const COLORS: { label: string; value: string; bg: string; border: string; text: 
   { label: 'Amber', value: 'amber', bg: 'bg-amber-500/20', border: 'border-amber-500', text: 'text-amber-400' },
 ];
 
+type PhotoSource = 'local' | 'google';
+
 interface Props {
   index: number;
   person: Person;
   onChange: (updated: Person) => void;
   onRemove: () => void;
   canRemove: boolean;
+  /** Pass a Google Photos token when connected; null/undefined = not connected */
+  googleToken?: string | null;
 }
 
-export default function PersonSetup({ index, person, onChange, onRemove, canRemove }: Props) {
+export default function PersonSetup({ index, person, onChange, onRemove, canRemove, googleToken }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [source, setSource] = useState<PhotoSource>(person.gpAlbumId ? 'google' : 'local');
 
   const color = COLORS[index % COLORS.length];
 
@@ -30,7 +36,7 @@ export default function PersonSetup({ index, person, onChange, onRemove, canRemo
   }
 
   function handleBirthDateChange(e: React.ChangeEvent<HTMLInputElement>) {
-    onChange({ ...person, birthDate: e.target.value, photos: [] });
+    onChange({ ...person, birthDate: e.target.value, photos: [], gpAlbumId: undefined });
   }
 
   async function handleFiles(files: FileList | null) {
@@ -48,7 +54,7 @@ export default function PersonSetup({ index, person, onChange, onRemove, canRemo
       const photos = await loadFilesForPerson(fileArray, birthDate, (loaded, total) => {
         setProgress({ loaded, total });
       });
-      onChange({ ...person, photos });
+      onChange({ ...person, photos, gpAlbumId: undefined });
     } catch (e) {
       setError(`Failed to load photos: ${(e as Error).message}`);
     } finally {
@@ -59,10 +65,8 @@ export default function PersonSetup({ index, person, onChange, onRemove, canRemo
 
   async function handleDrop(e: React.DragEvent) {
     e.preventDefault();
-    // Gather all files from drag, including from folders
     const items = Array.from(e.dataTransfer.items);
     const files = e.dataTransfer.files;
-    // If FileSystemEntry API is available, traverse folders
     if (typeof items[0]?.webkitGetAsEntry === 'function') {
       const allFiles: File[] = [];
       await Promise.all(items.map(item => traverseEntry(item.webkitGetAsEntry(), allFiles)));
@@ -74,8 +78,13 @@ export default function PersonSetup({ index, person, onChange, onRemove, canRemo
     }
   }
 
+  function handleAlbumSelected(albumId: string, photos: PhotoEntry[]) {
+    onChange({ ...person, photos, gpAlbumId: albumId });
+  }
+
   return (
     <div className={`rounded-2xl border ${color.border} ${color.bg} p-5 flex flex-col gap-4 relative`}>
+      {/* Header */}
       <div className="flex items-center gap-3">
         <div className={`w-8 h-8 rounded-full flex items-center justify-center ${color.bg} border ${color.border}`}>
           <User size={16} className={color.text} />
@@ -117,42 +126,77 @@ export default function PersonSetup({ index, person, onChange, onRemove, canRemo
         />
       </div>
 
-      {/* Photo Drop Zone */}
-      <div
-        onDragOver={e => e.preventDefault()}
-        onDrop={handleDrop}
-        onClick={() => !loading && inputRef.current?.click()}
-        className="border-2 border-dashed border-zinc-700 hover:border-zinc-500 rounded-xl p-6 flex flex-col items-center gap-2 cursor-pointer transition-colors text-center"
-      >
-        {loading ? (
-          <>
-            <Loader2 size={24} className="text-zinc-400 animate-spin" />
-            <p className="text-sm text-zinc-400">
-              {progress ? `Loading ${progress.loaded} / ${progress.total} files…` : 'Processing…'}
-            </p>
-          </>
-        ) : person.photos.length > 0 ? (
-          <>
-            <Upload size={20} className={color.text} />
-            <p className="text-sm font-medium text-zinc-300">{person.photos.length} photos loaded</p>
-            <p className="text-xs text-zinc-500">Drop or click to replace</p>
-          </>
-        ) : (
-          <>
-            <Upload size={20} className="text-zinc-500" />
-            <p className="text-sm text-zinc-400">Drop a folder or select files</p>
-            <p className="text-xs text-zinc-600">JPG, PNG, HEIC, MP4, MOV supported</p>
-          </>
-        )}
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          accept="image/*,video/*"
-          className="hidden"
-          onChange={e => handleFiles(e.target.files)}
+      {/* Source toggle (only show Google option when connected) */}
+      {googleToken && (
+        <div className="flex rounded-lg overflow-hidden border border-zinc-700 text-xs font-medium">
+          <button
+            onClick={() => setSource('local')}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-2 transition-colors ${
+              source === 'local' ? 'bg-zinc-700 text-zinc-100' : 'bg-zinc-900 text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            <HardDrive size={13} /> Local folder
+          </button>
+          <button
+            onClick={() => setSource('google')}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-2 transition-colors ${
+              source === 'google' ? 'bg-zinc-700 text-zinc-100' : 'bg-zinc-900 text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            <Cloud size={13} /> Google Photos
+          </button>
+        </div>
+      )}
+
+      {/* Photo source UI */}
+      {source === 'local' || !googleToken ? (
+        /* Local folder drop zone */
+        <div
+          onDragOver={e => e.preventDefault()}
+          onDrop={handleDrop}
+          onClick={() => !loading && inputRef.current?.click()}
+          className="border-2 border-dashed border-zinc-700 hover:border-zinc-500 rounded-xl p-6 flex flex-col items-center gap-2 cursor-pointer transition-colors text-center"
+        >
+          {loading ? (
+            <>
+              <Loader2 size={24} className="text-zinc-400 animate-spin" />
+              <p className="text-sm text-zinc-400">
+                {progress ? `Loading ${progress.loaded} / ${progress.total} files…` : 'Processing…'}
+              </p>
+            </>
+          ) : person.photos.length > 0 && !person.gpAlbumId ? (
+            <>
+              <Upload size={20} className={color.text} />
+              <p className="text-sm font-medium text-zinc-300">{person.photos.length} photos loaded</p>
+              <p className="text-xs text-zinc-500">Drop or click to replace</p>
+            </>
+          ) : (
+            <>
+              <Upload size={20} className="text-zinc-500" />
+              <p className="text-sm text-zinc-400">Drop a folder or select files</p>
+              <p className="text-xs text-zinc-600">JPG, PNG, HEIC, MP4, MOV supported</p>
+            </>
+          )}
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={e => handleFiles(e.target.files)}
+          />
+        </div>
+      ) : (
+        /* Google Photos album picker */
+        <AlbumPicker
+          token={googleToken}
+          birthDate={person.birthDate}
+          selectedAlbumId={person.gpAlbumId}
+          onAlbumSelected={handleAlbumSelected}
+          colorText={color.text}
+          colorBorder={color.border}
         />
-      </div>
+      )}
 
       {error && <p className="text-xs text-red-400">{error}</p>}
     </div>
